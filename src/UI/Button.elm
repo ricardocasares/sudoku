@@ -4,7 +4,7 @@ module UI.Button exposing
     , text, icon, label
     , startIcon, endIcon
     , destructive, outline, secondary, ghost, link
-    , extraSmall, small, large
+    , extraSmall, small, large, extraLarge
     , rounded
     , toHtml, toAnchor, toAttributes
     )
@@ -66,7 +66,7 @@ The default variant is a solid primary button. When several variants are given, 
 
 Icon-only buttons are square versions of the same sizes. When several sizes are given, the last one wins.
 
-@docs extraSmall, small, large
+@docs extraSmall, small, large, extraLarge
 
 
 ## Shape
@@ -176,6 +176,7 @@ type Size
     | ExtraSmall
     | Small
     | Large
+    | ExtraLarge
 
 
 type Radius
@@ -382,6 +383,13 @@ large =
     size Large
 
 
+{-| A big target with large text, such as a keypad key.
+-}
+extraLarge : Button shape status msg -> Button shape status msg
+extraLarge =
+    size ExtraLarge
+
+
 {-| A pill shape, for any size. Replaces the default corner radius, so no class override is needed.
 -}
 rounded : Button shape status msg -> Button shape status msg
@@ -442,6 +450,9 @@ labeledSizeClass size_ =
         Large ->
             "h-9 gap-1.5 px-2.5 text-sm has-data-[icon=inline-end]:pe-2 has-data-[icon=inline-start]:ps-2 [&_svg:not([class*='size-'])]:size-4"
 
+        ExtraLarge ->
+            "h-12 gap-2 px-4 text-2xl has-data-[icon=inline-end]:pe-3 has-data-[icon=inline-start]:ps-3 [&_svg:not([class*='size-'])]:size-6"
+
 
 iconSizeClass : Size -> String
 iconSizeClass size_ =
@@ -457,6 +468,9 @@ iconSizeClass size_ =
 
         Large ->
             "size-9 text-sm [&_svg:not([class*='size-'])]:size-4"
+
+        ExtraLarge ->
+            "size-12 text-2xl [&_svg:not([class*='size-'])]:size-6"
 
 
 radiusClass : Size -> Radius -> String
@@ -477,4 +491,7 @@ radiusClass size_ radius =
                     "rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg"
 
                 Large ->
+                    "rounded-lg"
+
+                ExtraLarge ->
                     "rounded-lg"

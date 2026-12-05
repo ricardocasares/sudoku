@@ -605,7 +605,7 @@ keypad isLocked m =
                         Button.new
                             |> Button.text (Sudoku.digitToString digit)
                             |> (if usable then identity else Button.secondary)
-                            |> Button.large
+                            |> Button.extraLarge
                             |> Button.toHtml (class "number-key" :: disabled (not usable) :: keyEvents digit)
                     )
             )
