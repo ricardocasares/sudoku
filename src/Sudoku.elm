@@ -19,6 +19,7 @@ Edits that break a rule, such as writing on a clue, return the puzzle unchanged.
 -}
 
 import Array exposing (Array)
+import Bitwise
 import Json.Decode as D
 import Json.Encode as E
 
@@ -197,7 +198,14 @@ difficulty (Puzzle p) =
 cellAt : Int -> Array Cell -> Cell
 cellAt i cells =
     -- Every Puzzle has 81 cells and every Position is below 81.
-    Array.get i cells |> Maybe.withDefault (Open One (Pencil []))
+    Array.get i cells |> Maybe.withDefault unreachableCell
+
+
+{-| Built once, since `Maybe.withDefault` evaluates its fallback on every call.
+-}
+unreachableCell : Cell
+unreachableCell =
+    Open One (Pencil [])
 
 
 shown : Cell -> Maybe Digit
@@ -240,15 +248,16 @@ allowed (Position i) (Puzzle p) =
         Open _ _ ->
             let
                 clues =
-                    peersOf i
-                        |> List.filterMap
-                            (\j ->
-                                case cellAt j p.cells of
-                                    Given d -> Just d
-                                    Open _ _ -> Nothing
-                            )
+                    List.foldl
+                        (\j mask ->
+                            case cellAt j p.cells of
+                                Given d -> Bitwise.or (bit (digitToInt d)) mask
+                                Open _ _ -> mask
+                        )
+                        0
+                        (peersOf i)
             in
-            List.filter (\d -> not (List.member d clues)) digits
+            List.filter (\d -> Bitwise.and (bit (digitToInt d)) clues == 0) digits
 
 
 {-| The square's digit repeats in its row, column, or box.
@@ -262,31 +271,33 @@ conflicts (Position i) (Puzzle p) =
 
 isSolved : Puzzle -> Bool
 isSolved (Puzzle p) =
-    p.cells
-        |> Array.toList
-        |> List.all
-            (\cell ->
-                case cell of
-                    Given _ -> True
-                    Open answer (Ink d) -> d == answer
-                    Open _ (Pencil _) -> False
-            )
+    Array.foldl
+        (\cell solved ->
+            solved
+                && (case cell of
+                        Given _ -> True
+                        Open answer (Ink d) -> d == answer
+                        Open _ (Pencil _) -> False
+                   )
+        )
+        True
+        p.cells
 
 
 {-| The first square that is not a clue.
 -}
 firstOpen : Puzzle -> Position
 firstOpen (Puzzle p) =
-    List.range 0 80
-        |> List.filter
-            (\i ->
-                case cellAt i p.cells of
-                    Given _ -> False
-                    Open _ _ -> True
-            )
-        |> List.head
-        |> Maybe.withDefault 0
-        |> Position
+    let
+        from i =
+            case cellAt i p.cells of
+                Given _ ->
+                    if i < 80 then from (i + 1) else Position 0
+
+                Open _ _ ->
+                    Position i
+    in
+    from 0
 
 
 
@@ -431,11 +442,15 @@ generate seed level =
     in
     Puzzle
         { cells =
-            List.map2
-                (\a g -> if g == 0 then Open (wrapDigit (a - 1)) (Pencil []) else Given (wrapDigit (a - 1)))
-                (Array.toList solution)
-                (Array.toList givens)
-                |> Array.fromList
+            Array.indexedMap
+                (\i g ->
+                    if g == 0 then
+                        Open (wrapDigit (answer i - 1)) (Pencil [])
+
+                    else
+                        Given (wrapDigit (answer i - 1))
+                )
+                givens
         , past = []
         , difficulty = level
         }
@@ -445,42 +460,131 @@ generate seed level =
 -}
 countSolutions : Int -> Array Int -> Int
 countSolutions limit board =
+    search limit (Array.foldl (\n ( i, acc ) -> ( i + 1, if n == 0 then acc else place i n acc )) ( 0, { values = board, used = Array.repeat 27 0 } ) board |> Tuple.second)
+
+
+{-| A board being searched: each square's value, 0 when empty, and for each of the 27
+rows, columns, and boxes a bitmask of the digits it holds, bit `n - 1` for digit `n`.
+A square's candidates are then a single bitwise operation.
+-}
+type alias Search =
+    { values : Array Int, used : Array Int }
+
+
+type Choice
+    = Complete
+    | DeadEnd
+    | Branch Int Int
+
+
+{-| The row, column, and box of a square, as indexes into `used`.
+-}
+unitsOf : Int -> ( Int, Int, Int )
+unitsOf i =
+    ( i // 9, 9 + modBy 9 i, 18 + (i // 27) * 3 + modBy 9 i // 3 )
+
+
+bit : Int -> Int
+bit n =
+    Bitwise.shiftLeftBy (n - 1) 1
+
+
+intAt : Int -> Array Int -> Int
+intAt i masks =
+    Array.get i masks |> Maybe.withDefault 0
+
+
+place : Int -> Int -> Search -> Search
+place i n s =
     let
-        at j =
-            Array.get j board |> Maybe.withDefault 0
+        ( r, c, b ) =
+            unitsOf i
 
-        options i =
-            let
-                used =
-                    List.map at (peersOf i)
-            in
-            List.filter (\n -> not (List.member n used)) (List.range 1 9)
-
-        fewest i best =
-            if at i /= 0 then
-                best
-
-            else
-                let
-                    choices =
-                        options i
-                in
-                case best of
-                    Just ( _, current ) ->
-                        if List.length choices < List.length current then Just ( i, choices ) else best
-
-                    Nothing ->
-                        Just ( i, choices )
+        mark unit used =
+            Array.set unit (Bitwise.or (bit n) (intAt unit used)) used
     in
-    case List.foldl fewest Nothing (List.range 0 80) of
-        Nothing ->
+    { values = Array.set i n s.values, used = s.used |> mark r |> mark c |> mark b }
+
+
+{-| Digits no unit of the square holds yet, as a bitmask.
+-}
+candidates : Int -> Search -> Int
+candidates i s =
+    let
+        ( r, c, b ) =
+            unitsOf i
+    in
+    Bitwise.and 511 (Bitwise.complement (Bitwise.or (intAt r s.used) (Bitwise.or (intAt c s.used) (intAt b s.used))))
+
+
+popCount : Int -> Int
+popCount mask =
+    if mask == 0 then 0 else 1 + popCount (Bitwise.and mask (mask - 1))
+
+
+search : Int -> Search -> Int
+search limit s =
+    case mostConstrained s 0 Nothing of
+        Complete ->
             1
 
-        Just ( i, choices ) ->
-            List.foldl
-                (\n total -> if total >= limit then total else total + countSolutions (limit - total) (Array.set i n board))
-                0
-                choices
+        DeadEnd ->
+            0
+
+        Branch i mask ->
+            tryDigits limit i mask 1 0 s
+
+
+{-| The empty square with the fewest candidates. A square with none ends the search
+early, and one with a single candidate cannot be beaten.
+-}
+mostConstrained : Search -> Int -> Maybe ( Int, Int, Int ) -> Choice
+mostConstrained s i best =
+    if i > 80 then
+        case best of
+            Just ( j, mask, _ ) -> Branch j mask
+            Nothing -> Complete
+
+    else if intAt i s.values /= 0 then
+        mostConstrained s (i + 1) best
+
+    else
+        let
+            mask =
+                candidates i s
+
+            count =
+                popCount mask
+        in
+        if count == 0 then
+            DeadEnd
+
+        else if count == 1 then
+            Branch i mask
+
+        else
+            case best of
+                Just ( _, _, fewest ) ->
+                    if fewest <= count then
+                        mostConstrained s (i + 1) best
+
+                    else
+                        mostConstrained s (i + 1) (Just ( i, mask, count ))
+
+                Nothing ->
+                    mostConstrained s (i + 1) (Just ( i, mask, count ))
+
+
+tryDigits : Int -> Int -> Int -> Int -> Int -> Search -> Int
+tryDigits limit i mask n total s =
+    if n > 9 || total >= limit then
+        total
+
+    else if Bitwise.and mask (bit n) == 0 then
+        tryDigits limit i mask (n + 1) total s
+
+    else
+        tryDigits limit i mask (n + 1) (total + search (limit - total) (place i n s)) s
 
 
 
