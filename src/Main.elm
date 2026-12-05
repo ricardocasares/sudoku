@@ -132,7 +132,9 @@ update msg model =
         effect =
             case ( msg, next.press ) of
                 ( Move _, _ ) ->
-                    focus (cellId next.selected)
+                    -- Reporting back with Select, rather than NoOp, keeps the selection on
+                    -- the focused square even when several moves land in one frame.
+                    Task.attempt (\_ -> Select next.selected) (Browser.Dom.focus (cellId next.selected))
 
                 ( PressKey _ _ since, Holding _ ) ->
                     Process.sleep 500 |> Task.perform (\_ -> KeyHeld since)
@@ -305,19 +307,25 @@ pointerDecoder =
     D.map3 Pointer (D.field "pointerId" D.int) (D.field "clientX" D.float) (D.field "clientY" D.float)
 
 
+{-| Pointer events for one keypad key. Moves and leaves only count while a button is
+held, so hovering over the keypad sends nothing.
+-}
 keyEvents : Digit -> List (Html.Attribute Msg)
 keyEvents digit =
     let
         pointerId =
             D.field "pointerId" D.int
+
+        whilePressed decoder =
+            D.field "buttons" D.int |> D.andThen (\buttons -> if buttons /= 0 then decoder else D.fail "No button pressed")
     in
     [ on "pointerdown"
         (D.map2 (\primary button -> primary && button == 0) (D.field "isPrimary" D.bool) (D.field "button" D.int)
             |> D.andThen (\ok -> if ok then D.map2 (PressKey digit) pointerDecoder (D.field "timeStamp" D.float) else D.fail "Not a primary press")
         )
-    , on "pointermove" (D.field "buttons" D.int |> D.andThen (\b -> if b /= 0 then D.map DragKey pointerDecoder else D.fail "Not pressed"))
+    , on "pointermove" (whilePressed (D.map DragKey pointerDecoder))
     , on "pointerup" (D.map ReleaseKey pointerId)
-    , on "pointerleave" (D.map AbandonKey pointerId)
+    , on "pointerleave" (whilePressed (D.map AbandonKey pointerId))
     , on "pointercancel" (D.map AbandonKey pointerId)
 
     -- Keyboard activation (detail 0) is never swallowed by a press.
@@ -402,8 +410,18 @@ view m =
         solved =
             Sudoku.isSolved m.puzzle
 
+        selected =
+            Sudoku.square m.selected m.puzzle
+
+        -- Squares showing the same digit as the selected one are highlighted.
+        selectedDigit =
+            case selected of
+                Clue d -> Just d
+                Inked d -> Just d
+                Pencilled _ -> Nothing
+
         erasable =
-            case Sudoku.square m.selected m.puzzle of
+            case selected of
                 Inked _ -> True
                 Pencilled notes -> not (List.isEmpty notes)
                 Clue _ -> False
@@ -422,7 +440,7 @@ view m =
             , div [ class "board-space", preventDefaultOn "keydown" keyDecoder ]
                 [ div [ class "board-stage" ]
                     [ div [ class "sudoku-board", attribute "role" "group", attribute "aria-label" "Sudoku board" ]
-                        (List.map (\row -> div [ class "board-row" ] (List.map (cellView m isLocked) row)) Sudoku.rows)
+                        (List.map (\row -> div [ class "board-row" ] (List.map (cellView m isLocked selectedDigit) row)) Sudoku.rows)
                     , case m.prompt of
                         Just level ->
                             promptView level
@@ -527,8 +545,8 @@ keypad isLocked m =
         ]
 
 
-cellView : Model -> Bool -> Position -> Html Msg
-cellView m isLocked position =
+cellView : Model -> Bool -> Maybe Digit -> Position -> Html Msg
+cellView m isLocked selectedDigit position =
     let
         content =
             Sudoku.square position m.puzzle
@@ -538,12 +556,6 @@ cellView m isLocked position =
                 Clue d -> ( Just d, True )
                 Inked d -> ( Just d, False )
                 Pencilled _ -> ( Nothing, False )
-
-        selectedDigit =
-            case Sudoku.square m.selected m.puzzle of
-                Clue d -> Just d
-                Inked d -> Just d
-                Pencilled _ -> Nothing
 
         conflict =
             Sudoku.conflicts position m.puzzle
@@ -573,24 +585,27 @@ cellView m isLocked position =
             ]
         ]
         [ Input.view
-            [ id (cellId position)
-            , type_ "text"
-            , attribute "inputmode" "none"
-            , attribute "autocomplete" "off"
-            , attribute "spellcheck" "false"
-            , onFocus (Select position)
-            , onClick (Select position)
+            ([ id (cellId position)
+             , type_ "text"
+             , attribute "inputmode" "none"
+             , attribute "autocomplete" "off"
+             , attribute "spellcheck" "false"
 
-            -- The input is focused, and so selected, before anything can be typed into it.
-            , on "input" (targetValue |> D.andThen (\raw -> succeedWith (if raw == "0" then Just ToggleMode else Maybe.map Enter (digitFromString raw))))
-            , preventDefaultOn "beforeinput"
+             -- The input is focused, and so selected, before anything can be typed into it.
+             , on "input" (targetValue |> D.andThen (\raw -> succeedWith (if raw == "0" then Just ToggleMode else Maybe.map Enter (digitFromString raw))))
+             , preventDefaultOn "beforeinput"
                 (D.field "inputType" D.string |> D.andThen (\kind -> succeedWith (if String.startsWith "delete" kind then Just ( Erase, True ) else Nothing)))
-            , tabindex (if position == m.selected then 0 else -1)
-            , readonly given
-            , disabled isLocked
-            , attribute "aria-label" label
-            , attribute "aria-invalid" (if conflict then "true" else "false")
-            ]
+             , tabindex (if position == m.selected then 0 else -1)
+             , readonly given
+             , disabled isLocked
+             , attribute "aria-label" label
+             , attribute "aria-invalid" (if conflict then "true" else "false")
+             ]
+                -- Focusing a square selects it: clicking, tapping, and tabbing all focus.
+                -- The selected square needs no handler, so the focus that follows an
+                -- arrow key, which has already selected it, sends nothing.
+                ++ (if position == m.selected then [] else [ onFocus (Select position) ])
+            )
         , case content of
             Pencilled notes ->
                 div [ class "pencil-grid", attribute "aria-hidden" "true" ]
