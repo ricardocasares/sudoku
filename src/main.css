@@ -39,6 +39,7 @@
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
+  --selection: var(--color-blue-600);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
@@ -75,6 +76,7 @@
     --accent: oklch(0.269 0 0);
     --accent-foreground: oklch(0.985 0 0);
     --destructive: oklch(0.704 0.191 22.216);
+    --selection: var(--color-blue-400);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(1 0 0 / 15%);
     --ring: oklch(0.556 0 0);
@@ -156,8 +158,9 @@ button:not(:disabled) { cursor: pointer; }
   overflow: auto;
   background-color: var(--background);
 }
-.game { height: 100%; min-height: 480px; max-width: 480px; margin: 0 auto; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px; }
-.board-space { container-type: size; display: grid; place-items: center; }
+.game { height: 100%; min-height: 480px; max-width: 480px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; container-type: inline-size; }
+/* The board's space starts square and is the only part that shrinks; the controls below take any height left over. */
+.board-space { container-type: size; display: grid; place-items: center; flex: 0 1 100cqw; min-height: 0; }
 .board-stage {
   position: relative;
   width: min(100cqw, 100cqh);
@@ -177,15 +180,15 @@ button:not(:disabled) { cursor: pointer; }
 .cell.matching { background: color-mix(in oklab, var(--accent), var(--foreground) 12%); }
 .cell.box-right { border-right: 2px solid var(--ring); }
 .cell.box-bottom { border-bottom: 2px solid var(--ring); }
-.cell.selected { background: var(--primary); color: var(--primary-foreground); box-shadow: inset 0 0 0 2px var(--ring); }
-.cell:focus-within { outline: 2px solid var(--ring); outline-offset: -3px; }
+/* The selected square is also the focused one, so its colour doubles as the focus indicator. */
+.cell.selected { color: var(--selection); background: color-mix(in oklab, var(--selection) 15%, var(--background)); }
 .cell.conflict { color: var(--destructive); background: color-mix(in oklab, var(--destructive) 10%, var(--background)); }
 .cell input[data-slot] { position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0; padding: 0; border: 0; border-radius: 0; opacity: 1; background: transparent; color: transparent; caret-color: transparent; font-size: 16px; box-shadow: none; outline: none; }
 .cell-value, .pencil-grid { pointer-events: none; }
 .pencil-grid { width: 100%; height: 100%; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); padding: 1px; color: var(--muted-foreground); font-size: clamp(7px, 2.6cqw, 12px); }
 .pencil-grid span { display: flex; justify-content: center; align-items: center; line-height: 1; }
 .cell.selected .pencil-grid { color: inherit; }
-.number-key[data-slot] { height: clamp(44px, 6dvh, 56px); -webkit-touch-callout: none; }
+.number-key[data-slot] { height: auto; min-height: clamp(44px, 6dvh, 56px); -webkit-touch-callout: none; }
 .action-key[data-slot] { padding-inline: 4px; white-space: normal; }
 .board-overlay { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 12px; padding: 12px; overflow: auto; text-align: center; border: 1px solid var(--border); border-radius: var(--radius); background: var(--popover); color: var(--popover-foreground); }
 .win-confetti { position: fixed; inset: 0; z-index: 3; overflow: hidden; pointer-events: none; }

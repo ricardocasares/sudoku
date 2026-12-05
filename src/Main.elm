@@ -1,86 +1,114 @@
-module Main exposing (Model, Msg(..), fresh, init, main, update, encode, restore)
+module Main exposing (Model, Mode(..), Msg(..), init, main, update)
 
-import Array exposing (Array)
 import Browser
 import Browser.Dom
-import Browser.Events
 import Html exposing (Html, div, footer, h1, h2, header, main_, p, span, text)
 import Html.Attributes exposing (alt, attribute, class, classList, disabled, id, readonly, src, tabindex, type_)
 import Html.Events exposing (on, onClick, onFocus, preventDefaultOn, targetValue)
 import InteropDefinitions as Interop
 import InteropPorts
 import Json.Decode as D
-import Json.Encode as E
 import Process
-import Set exposing (Set)
-import Sudoku exposing (Board, at)
+import Sudoku exposing (Difficulty(..), Digit, Direction(..), Position, Puzzle, Square(..))
 import Task
-import Time
 import UI.Button as Button
 import UI.Input as Input
 import UI.Tabs as Tabs
 
 
-type alias Snapshot = { board : Board, notes : Array (Set Int) }
+
+-- MODEL
+
+
+type alias Model =
+    { puzzle : Puzzle
+    , selected : Position
+    , mode : Mode
+    , press : Press
+    , prompt : Maybe Difficulty
+    , seed : Int
+    , theme : Interop.Theme
+    , storageError : Maybe String
+    }
+
+
+{-| Whether the keypad inks digits or toggles pencil notes.
+-}
+type Mode
+    = Pen
+    | Pencil
+
+
+{-| Press-and-hold on a keypad key. A press that is lifted in time becomes an ordinary
+click. A press that is held, or that wanders off the key, toggles the mode or is
+cancelled, and the click that follows it is swallowed.
+-}
+type Press
+    = Idle
+    | Holding { digit : Digit, pointer : Pointer, since : Float }
+    | Swallowing Digit
 
 
 type alias Pointer =
     { id : Int, x : Float, y : Float }
 
 
-type PressPhase
-    = Holding
-    | Released
-    | Consumed
+init : D.Value -> ( Model, Cmd Msg )
+init flags =
+    let
+        config =
+            InteropPorts.decodeFlags flags |> Result.withDefault { seed = 1, saved = Nothing, theme = Interop.System }
+
+        puzzle =
+            -- A finished puzzle has nothing left to play, so it is replaced.
+            case config.saved |> Maybe.andThen Sudoku.decode of
+                Just saved ->
+                    if Sudoku.isSolved saved then Sudoku.generate config.seed Medium else saved
+
+                Nothing ->
+                    Sudoku.generate config.seed Medium
+    in
+    ( { puzzle = puzzle
+      , selected = Sudoku.firstOpen puzzle
+      , mode = Pen
+      , press = Idle
+      , prompt = Nothing
+      , seed = config.seed
+      , theme = config.theme
+      , storageError = Nothing
+      }
+    , save puzzle
+    )
 
 
-type alias KeyPress =
-    { digit : Int, pointer : Pointer, phase : PressPhase }
+{-| The board takes no moves while the new-game prompt is open or once it is solved.
+-}
+locked : Model -> Bool
+locked m =
+    m.prompt /= Nothing || Sudoku.isSolved m.puzzle
 
 
-type alias Model =
-    { puzzle : Sudoku.Puzzle
-    , board : Board
-    , notes : Array (Set Int)
-    , selected : Int
-    , pencil : Bool
-    , keyPress : Maybe KeyPress
-    , pressSerial : Int
-    , history : List Snapshot
-    , seconds : Int
-    , paused : Bool
-    , difficulty : String
-    , seed : Int
-    , hints : Int
-    , pending : Maybe String
-    , celebrating : Bool
-    , theme : Interop.Theme
-    , notice : String
-    , storageError : Maybe String
-    }
+
+-- UPDATE
 
 
 type Msg
-    = Select Int
-    | Enter Int
-    | CellInput Int String
-    | ToggleNotes
-    | StartKeyPress Int Pointer
-    | MoveKeyPress Pointer
-    | FinishKeyPress Int PressPhase
-    | KeyHeld Int
-    | ClickNumber Int Bool
+    = Select Position
+    | Move Direction
+    | Enter Digit
+    | Erase
     | Undo
-    | Hint
-    | Pause
-    | Tick Time.Posix
-    | Move Int Int
-    | RequestNew String
-    | ConfirmNew
+    | ToggleMode
+    | PressKey Digit Pointer Float
+    | DragKey Pointer
+    | ReleaseKey Int
+    | AbandonKey Int
+    | KeyHeld Float
+    | ClickKey Digit
+    | RequestNew Difficulty
     | CancelNew
-    | ConfettiFinished Int
+    | StartNew Difficulty
     | ChangeTheme Interop.Theme
-    | Visibility Browser.Events.Visibility
     | GotInterop (Result D.Error Interop.ToElm)
     | NoOp
 
@@ -91,276 +119,215 @@ main =
         { init = init
         , update = update
         , view = view
-        , subscriptions = \m -> Sub.batch
-            [ if m.paused || complete m || m.pending /= Nothing then Sub.none else Time.every 1000 Tick
-            , Browser.Events.onVisibilityChange Visibility
-            , Sub.map GotInterop InteropPorts.toElm
-            ]
+        , subscriptions = \_ -> Sub.map GotInterop InteropPorts.toElm
         }
-
-
-fresh : Int -> String -> Model
-fresh seed difficulty =
-    let puzzle = Sudoku.generate seed difficulty in
-    { puzzle = puzzle, board = puzzle.givens, notes = Array.repeat 81 Set.empty
-    , selected = List.range 0 80 |> List.filter (\i -> at i puzzle.givens == 0) |> List.head |> Maybe.withDefault 0
-    , pencil = False, keyPress = Nothing, pressSerial = 0, history = [], seconds = 0, paused = False, difficulty = difficulty
-    , seed = seed, hints = 0, pending = Nothing, celebrating = False, theme = Interop.System
-    , notice = "A little focus. A fresh perspective.", storageError = Nothing
-    }
-
-
-init : D.Value -> ( Model, Cmd Msg )
-init flags =
-    let
-        config = InteropPorts.decodeFlags flags |> Result.withDefault { seed = 1, saved = Nothing, theme = Interop.System }
-        loaded = config.saved |> Maybe.andThen restore |> Maybe.withDefault (fresh config.seed "Medium")
-        model = { loaded | theme = config.theme }
-    in
-    ( model, save model )
-
-
-complete : Model -> Bool
-complete model = model.board == model.puzzle.solution
-
-
-save : Model -> Cmd Msg
-save model = InteropPorts.fromElm (Interop.SaveGame (encode model))
-
-
-encode : Model -> String
-encode m =
-    E.object
-        [ ( "version", E.int 1 ), ( "givens", E.array E.int m.puzzle.givens ), ( "solution", E.array E.int m.puzzle.solution )
-        , ( "board", E.array E.int m.board ), ( "notes", E.array (Set.toList >> E.list E.int) m.notes )
-        , ( "seconds", E.int m.seconds ), ( "difficulty", E.string m.difficulty ), ( "seed", E.int m.seed ), ( "hints", E.int m.hints )
-        ] |> E.encode 0
-
-
-restore : String -> Maybe Model
-restore raw =
-    let
-        decoder = D.map8 (\givens solution board notes seconds difficulty seed hints ->
-            { puzzle = { givens = givens, solution = solution }, board = board, notes = notes
-            , selected = 0, pencil = False, keyPress = Nothing, pressSerial = 0, history = [], seconds = seconds, paused = False
-            , difficulty = difficulty, seed = seed, hints = hints, pending = Nothing, celebrating = False, theme = Interop.System
-            , notice = "Right where you left off.", storageError = Nothing })
-            (D.field "givens" (D.array D.int)) (D.field "solution" (D.array D.int))
-            (D.field "board" (D.array D.int)) (D.field "notes" (D.array (D.map Set.fromList (D.list D.int))))
-            (D.field "seconds" D.int) (D.field "difficulty" D.string) (D.field "seed" D.int) (D.field "hints" D.int)
-        valid m =
-            Array.length m.board == 81 && Array.length m.puzzle.givens == 81 && Array.length m.notes == 81
-            && Sudoku.validSolution m.puzzle.solution && m.seconds >= 0 && m.hints >= 0
-            && List.member m.difficulty [ "Easy", "Medium", "Hard" ]
-            && List.all (\i ->
-                let given = at i m.puzzle.givens in
-                at i m.board >= 0 && at i m.board <= 9
-                && (given == 0 || (given == at i m.puzzle.solution && at i m.board == given))
-                && (Array.get i m.notes |> Maybe.withDefault Set.empty |> Set.toList |> List.all (\n -> n >= 1 && n <= 9))) (List.range 0 80)
-    in
-    case D.decodeString (D.field "version" D.int) raw of
-        Ok 1 -> D.decodeString decoder raw |> Result.toMaybe |> Maybe.andThen (\m -> if valid m then Just m else Nothing)
-        _ -> Nothing
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     let
-        stepped = step msg model
-        won = not (complete model) && complete stepped
-        next = if won then { stepped | celebrating = True } else stepped
-        changed = next.board /= model.board || next.notes /= model.notes || next.seed /= model.seed || next.seconds /= model.seconds || next.hints /= model.hints
-        celebration =
-            -- The longest fall and its delay take up to 4.1 seconds.
-            if won then Process.sleep 4300 |> Task.perform (\_ -> ConfettiFinished next.seed)
-            else Cmd.none
-        effect = case msg of
-            Move _ _ -> Task.attempt (\_ -> NoOp) (Browser.Dom.focus ("cell-" ++ String.fromInt next.selected))
-            StartKeyPress _ _ ->
-                if next.pressSerial /= model.pressSerial then
-                    Process.sleep 500 |> Task.perform (\_ -> KeyHeld next.pressSerial)
-                else Cmd.none
-            ChangeTheme theme ->
-                if next.theme /= model.theme then
-                    Cmd.batch
-                        [ InteropPorts.fromElm (Interop.SetTheme theme)
-                        , Task.attempt (\_ -> NoOp) (Browser.Dom.focus (Tabs.tabId themeTabsId (themeTabIndex theme)))
-                        ]
-                else Cmd.none
-            _ -> Cmd.none
+        next =
+            step msg model
+
+        effect =
+            case ( msg, next.press ) of
+                ( Move _, _ ) ->
+                    focus (cellId next.selected)
+
+                ( PressKey _ _ since, Holding _ ) ->
+                    Process.sleep 500 |> Task.perform (\_ -> KeyHeld since)
+
+                ( ChangeTheme theme, _ ) ->
+                    Cmd.batch [ InteropPorts.fromElm (Interop.SetTheme theme), focus (Tabs.tabId themeTabsId (themeIndex theme)) ]
+
+                _ ->
+                    Cmd.none
     in
-    ( next, Cmd.batch [ if changed then save next else Cmd.none, effect, celebration ] )
+    ( next, Cmd.batch [ if next.puzzle /= model.puzzle then save next.puzzle else Cmd.none, effect ] )
 
 
 step : Msg -> Model -> Model
 step msg m =
     case msg of
-        GotInterop (Ok (Interop.StorageError message)) -> { m | storageError = Just message }
-        Visibility Browser.Events.Hidden -> { m | paused = m.paused || not (complete m), keyPress = Nothing }
-        RequestNew difficulty -> { m | pending = Just difficulty, keyPress = Nothing }
-        CancelNew -> { m | pending = Nothing }
-        ConfettiFinished seed -> if seed == m.seed then { m | celebrating = False } else m
-        ChangeTheme theme -> { m | theme = theme }
-        ConfirmNew ->
-            case m.pending of
-                Just difficulty ->
-                    let newGame = fresh (m.seed + 1) difficulty in
-                    { newGame | pressSerial = m.pressSerial, theme = m.theme }
-                Nothing -> m
-        Tick _ -> if m.paused || complete m || m.pending /= Nothing then m else { m | seconds = m.seconds + 1 }
-        Pause -> if complete m then m else { m | paused = not m.paused, keyPress = Nothing }
+        RequestNew level ->
+            { m | prompt = Just level, press = Idle }
+
+        CancelNew ->
+            { m | prompt = Nothing }
+
+        StartNew level ->
+            let
+                puzzle =
+                    Sudoku.generate (m.seed + 1) level
+            in
+            { m | puzzle = puzzle, selected = Sudoku.firstOpen puzzle, mode = Pen, press = Idle, prompt = Nothing, seed = m.seed + 1 }
+
+        ChangeTheme theme ->
+            { m | theme = theme }
+
+        GotInterop (Ok (Interop.StorageError message)) ->
+            { m | storageError = Just message }
+
+        GotInterop (Err _) ->
+            m
+
+        NoOp ->
+            m
+
         _ ->
-            if m.paused || complete m || m.pending /= Nothing then m
-            else
-                case msg of
-                    Select index -> { m | selected = clamp 0 80 index }
-                    Move row col -> { m | selected = modBy 9 (m.selected // 9 + row) * 9 + modBy 9 (modBy 9 m.selected + col) }
-                    ToggleNotes -> { m | pencil = not m.pencil, notice = if m.pencil then "Number mode. Make your move." else "Pencil mode. Explore the possibilities." }
-                    StartKeyPress digit pointer ->
-                        { m | keyPress = Just { digit = digit, pointer = pointer, phase = Holding }, pressSerial = m.pressSerial + 1 }
-                    MoveKeyPress pointer ->
-                        case m.keyPress of
-                            Just press ->
-                                if (pointer.x - press.pointer.x) ^ 2 + (pointer.y - press.pointer.y) ^ 2 > 12 ^ 2 then
-                                    finishKeyPress pointer.id Consumed m
-                                else m
-                            Nothing -> m
-                    FinishKeyPress pointerId phase ->
-                        finishKeyPress pointerId phase m
-                    KeyHeld serial ->
-                        case m.keyPress of
-                            Just press ->
-                                if serial == m.pressSerial && press.phase == Holding then
-                                    step ToggleNotes { m | keyPress = Just { press | phase = Consumed } }
-                                else m
-                            Nothing -> m
-                    ClickNumber digit fromPointer ->
-                        -- A hold consumes the pointer click, but keyboard activation still enters the digit.
-                        case m.keyPress of
-                            Just press ->
-                                if fromPointer && press.digit == digit then
-                                    if press.phase == Consumed then { m | keyPress = Nothing }
-                                    else step (Enter digit) { m | keyPress = Nothing }
-                                else step (Enter digit) m
-                            Nothing -> step (Enter digit) m
-                    Undo ->
-                        case m.history of
-                            previous :: rest -> { m | board = previous.board, notes = previous.notes, history = rest, notice = "One step back. A new possibility." }
-                            [] -> m
-                    CellInput index raw ->
-                        if raw == "0" then
-                            step ToggleNotes m
-                        else if String.length raw == 1 then
-                            case String.toInt raw of
-                                Just n -> if n >= 0 && n <= 9 then place False n { m | selected = clamp 0 80 index } else m
-                                Nothing -> m
-                        else m
-                    Enter n -> if n >= 0 && n <= 9 then place False n m else m
-                    Hint ->
-                        let
-                            index = if at m.selected m.board /= at m.selected m.puzzle.solution then Just m.selected
-                                else List.range 0 80 |> List.filter (\i -> at i m.board /= at i m.puzzle.solution) |> List.head
-                        in
-                        case index of
-                            Just i ->
-                                place True (at i m.puzzle.solution) { m | selected = i, hints = m.hints + 1 }
-                                    |> (\next -> { next | notice = "A little nudge: row " ++ String.fromInt (i // 9 + 1) ++ ", column " ++ String.fromInt (modBy 9 i + 1) ++ " is " ++ String.fromInt (at i m.puzzle.solution) ++ "." })
-                            Nothing -> m
-                    _ -> m
+            if locked m then m else play msg m
 
 
-finishKeyPress : Int -> PressPhase -> Model -> Model
-finishKeyPress pointerId phase m =
-    case m.keyPress of
-        Just press ->
-            if press.pointer.id == pointerId && press.phase == Holding then
-                { m | keyPress = Just { press | phase = phase } }
-            else m
-        Nothing -> m
+play : Msg -> Model -> Model
+play msg m =
+    case msg of
+        Select position ->
+            { m | selected = position }
+
+        Move direction ->
+            { m | selected = Sudoku.move direction m.selected }
+
+        Enter digit ->
+            case m.mode of
+                Pen -> { m | puzzle = Sudoku.write m.selected digit m.puzzle }
+                Pencil -> { m | puzzle = Sudoku.toggleNote m.selected digit m.puzzle }
+
+        Erase ->
+            { m | puzzle = Sudoku.erase m.selected m.puzzle }
+
+        Undo ->
+            { m | puzzle = Sudoku.undo m.puzzle }
+
+        ToggleMode ->
+            { m | mode = if m.mode == Pen then Pencil else Pen }
+
+        PressKey digit pointer since ->
+            { m | press = Holding { digit = digit, pointer = pointer, since = since } }
+
+        DragKey pointer ->
+            case m.press of
+                Holding held ->
+                    if held.pointer.id == pointer.id && (pointer.x - held.pointer.x) ^ 2 + (pointer.y - held.pointer.y) ^ 2 > 12 ^ 2 then
+                        { m | press = Swallowing held.digit }
+
+                    else
+                        m
+
+                _ ->
+                    m
+
+        ReleaseKey pointerId ->
+            case m.press of
+                Holding held -> if held.pointer.id == pointerId then { m | press = Idle } else m
+                _ -> m
+
+        AbandonKey pointerId ->
+            case m.press of
+                Holding held -> if held.pointer.id == pointerId then { m | press = Swallowing held.digit } else m
+                _ -> m
+
+        KeyHeld since ->
+            case m.press of
+                Holding held -> if held.since == since then play ToggleMode { m | press = Swallowing held.digit } else m
+                _ -> m
+
+        ClickKey digit ->
+            case m.press of
+                Swallowing swallowed ->
+                    if swallowed == digit then { m | press = Idle } else play (Enter digit) m
+
+                _ ->
+                    play (Enter digit) { m | press = Idle }
+
+        _ ->
+            m
 
 
-place : Bool -> Int -> Model -> Model
-place reveal n m =
-    if at m.selected m.puzzle.givens /= 0 then { m | notice = "That number is a clue. Choose another cell." }
-    else if n /= 0 && not (List.member n (Sudoku.candidates m.puzzle.givens m.selected)) then
-        { m | notice = "A clue already uses that number in this row, column, or box." }
-    else
-        let
-            noteMode = m.pencil && not reveal && n /= 0
-            oldNotes = Array.get m.selected m.notes |> Maybe.withDefault Set.empty
-            newNotes = if Set.member n oldNotes then Set.remove n oldNotes else Set.insert n oldNotes
-            board = Array.set m.selected (if noteMode then 0 else n) m.board
-            notes =
-                if noteMode then
-                    Array.set m.selected newNotes m.notes
-                else Array.indexedMap (\i entries -> if i == m.selected then Set.empty else if n /= 0 && Sudoku.peers i m.selected then Set.remove n entries else entries) m.notes
-        in
-        if board == m.board && notes == m.notes then m
-        else
-            { m | board = board, notes = notes
-            , history = { board = m.board, notes = m.notes } :: m.history |> List.take 150
-            , notice = if Sudoku.conflicts board m.selected then "A number repeats in this row, column, or box." else if noteMode then "Possibilities, pencilled in." else "One number closer."
-            }
+save : Puzzle -> Cmd Msg
+save puzzle =
+    InteropPorts.fromElm (Interop.SaveGame (Sudoku.encode puzzle))
+
+
+focus : String -> Cmd Msg
+focus domId =
+    Task.attempt (\_ -> NoOp) (Browser.Dom.focus domId)
+
+
+cellId : Position -> String
+cellId position =
+    "cell-" ++ String.fromInt (Sudoku.row position) ++ "-" ++ String.fromInt (Sudoku.column position)
+
+
+
+-- EVENTS
+
+
+digitFromString : String -> Maybe Digit
+digitFromString raw =
+    List.filter (\d -> Sudoku.digitToString d == raw) Sudoku.digits |> List.head
+
+
+succeedWith : Maybe a -> D.Decoder a
+succeedWith =
+    Maybe.map D.succeed >> Maybe.withDefault (D.fail "Ignored")
 
 
 keyDecoder : D.Decoder ( Msg, Bool )
 keyDecoder =
     D.map3 (\key ctrl meta -> ( key, ctrl || meta )) (D.field "key" D.string) (D.field "ctrlKey" D.bool) (D.field "metaKey" D.bool)
-        |> D.andThen (\( key, modifier ) ->
-            let
-                msg = if modifier then if String.toLower key == "z" then Just Undo else Nothing
-                    else case key of
-                        "ArrowLeft" -> Just (Move 0 -1)
-                        "ArrowRight" -> Just (Move 0 1)
-                        "ArrowUp" -> Just (Move -1 0)
-                        "ArrowDown" -> Just (Move 1 0)
-                        "Backspace" -> Just (Enter 0)
-                        "Delete" -> Just (Enter 0)
-                        "n" -> Just ToggleNotes
-                        "N" -> Just ToggleNotes
-                        "0" -> Just ToggleNotes
+        |> D.andThen
+            (\( key, modifier ) ->
+                (if modifier then
+                    if String.toLower key == "z" then Just Undo else Nothing
+
+                 else
+                    case key of
+                        "ArrowLeft" -> Just (Move Left)
+                        "ArrowRight" -> Just (Move Right)
+                        "ArrowUp" -> Just (Move Up)
+                        "ArrowDown" -> Just (Move Down)
+                        "Backspace" -> Just Erase
+                        "Delete" -> Just Erase
+                        "n" -> Just ToggleMode
+                        "N" -> Just ToggleMode
+                        "0" -> Just ToggleMode
                         "z" -> Just Undo
                         "Escape" -> Just CancelNew
-                        _ ->
-                            case String.toInt key of
-                                Just n -> if n >= 1 && n <= 9 then Just (Enter n) else Nothing
-                                Nothing -> Nothing
-            in
-            case msg of
-                Just message -> D.succeed ( message, True )
-                Nothing -> D.fail "Not a game shortcut")
-
-
-pointerIdDecoder : D.Decoder Int
-pointerIdDecoder =
-    D.field "pointerId" D.int
+                        _ -> digitFromString key |> Maybe.map Enter
+                )
+                    |> Maybe.map (\m -> ( m, True ))
+                    |> succeedWith
+            )
 
 
 pointerDecoder : D.Decoder Pointer
 pointerDecoder =
-    D.map3 Pointer pointerIdDecoder (D.field "clientX" D.float) (D.field "clientY" D.float)
+    D.map3 Pointer (D.field "pointerId" D.int) (D.field "clientX" D.float) (D.field "clientY" D.float)
 
 
-pressStartDecoder : Int -> D.Decoder Msg
-pressStartDecoder digit =
-    D.map2 (\primary button -> primary && button == 0) (D.field "isPrimary" D.bool) (D.field "button" D.int)
-        |> D.andThen (\allowed -> if allowed then D.map (StartKeyPress digit) pointerDecoder else D.fail "Not a primary press")
+keyEvents : Digit -> List (Html.Attribute Msg)
+keyEvents digit =
+    let
+        pointerId =
+            D.field "pointerId" D.int
+    in
+    [ on "pointerdown"
+        (D.map2 (\primary button -> primary && button == 0) (D.field "isPrimary" D.bool) (D.field "button" D.int)
+            |> D.andThen (\ok -> if ok then D.map2 (PressKey digit) pointerDecoder (D.field "timeStamp" D.float) else D.fail "Not a primary press")
+        )
+    , on "pointermove" (D.field "buttons" D.int |> D.andThen (\b -> if b /= 0 then D.map DragKey pointerDecoder else D.fail "Not pressed"))
+    , on "pointerup" (D.map ReleaseKey pointerId)
+    , on "pointerleave" (D.map AbandonKey pointerId)
+    , on "pointercancel" (D.map AbandonKey pointerId)
+
+    -- Keyboard activation (detail 0) is never swallowed by a press.
+    , on "click" (D.field "detail" D.int |> D.map (\detail -> if detail == 0 then Enter digit else ClickKey digit))
+    , preventDefaultOn "contextmenu" (D.succeed ( NoOp, True ))
+    ]
 
 
-pressMoveDecoder : D.Decoder Msg
-pressMoveDecoder =
-    D.field "buttons" D.int
-        |> D.andThen (\buttons -> if buttons /= 0 then D.map MoveKeyPress pointerDecoder else D.fail "No button pressed")
 
-
-actionButton : String -> String -> Msg -> Bool -> Html Msg
-actionButton icon label msg locked =
-    Button.new
-        |> Button.text label
-        |> Button.startIcon (Html.img [ src ("icons/" ++ icon ++ ".svg"), alt "", class "size-4 shrink-0 brightness-0 dark:invert" ] [])
-        |> Button.outline
-        |> Button.small
-        |> Button.toHtml [ class "action-key min-h-11", onClick msg, disabled locked ]
+-- THEME
 
 
 themeTabsId : String
@@ -368,78 +335,82 @@ themeTabsId =
     "theme-tabs"
 
 
-themeOptions : Array ( Interop.Theme, String, String )
-themeOptions =
-    Array.fromList
-        [ ( Interop.Light, "sun", "Light" )
-        , ( Interop.Dark, "moon", "Dark" )
-        , ( Interop.System, "monitor", "System" )
-        ]
+themes : List Interop.Theme
+themes =
+    [ Interop.Light, Interop.Dark, Interop.System ]
 
 
-themeTabIndex : Interop.Theme -> Int
-themeTabIndex theme =
-    themeOptions
-        |> Array.toIndexedList
-        |> List.filter (\( _, ( option, _, _ ) ) -> option == theme)
-        |> List.head
-        |> Maybe.map Tuple.first
-        |> Maybe.withDefault 0
-
-
-themeTabKeys : Interop.Theme -> D.Decoder ( Msg, Bool )
-themeTabKeys current =
-    let
-        index = themeTabIndex current
-        count = Array.length themeOptions
-    in
-    D.field "key" D.string
-        |> D.andThen
-            (\key ->
-                let
-                    target =
-                        case key of
-                            "ArrowLeft" -> modBy count (index - 1)
-                            "ArrowRight" -> modBy count (index + 1)
-                            "Home" -> 0
-                            "End" -> count - 1
-                            _ -> -1
-                in
-                case Array.get target themeOptions of
-                    Just ( theme, _, _ ) -> D.succeed ( ChangeTheme theme, True )
-                    Nothing -> D.fail "Not a theme shortcut"
-            )
+themeIndex : Interop.Theme -> Int
+themeIndex theme =
+    case theme of
+        Interop.Light -> 0
+        Interop.Dark -> 1
+        Interop.System -> 2
 
 
 themeSelector : Interop.Theme -> Html Msg
 themeSelector current =
     let
-        option ( theme, icon, label ) =
+        option theme =
+            let
+                ( icon, label ) =
+                    case theme of
+                        Interop.Light -> ( "sun", "Light" )
+                        Interop.Dark -> ( "moon", "Dark" )
+                        Interop.System -> ( "monitor", "System" )
+            in
             Tabs.tab theme
                 [ Html.img [ src ("icons/" ++ icon ++ ".svg"), alt label, class "size-4 dark:invert", attribute "title" label ] [] ]
                 []
+
+        shift offset =
+            List.drop (modBy 3 (themeIndex current + offset)) themes |> List.head
+
+        keys =
+            D.field "key" D.string
+                |> D.andThen
+                    (\key ->
+                        (case key of
+                            "ArrowLeft" -> shift -1
+                            "ArrowRight" -> shift 1
+                            "Home" -> Just Interop.Light
+                            "End" -> Just Interop.System
+                            _ -> Nothing
+                        )
+                            |> Maybe.map (\theme -> ( ChangeTheme theme, True ))
+                            |> succeedWith
+                    )
     in
     Tabs.new
         |> Tabs.id themeTabsId
         |> Tabs.onSelect ChangeTheme
         |> Tabs.value current
-        |> Tabs.tabs (List.map option (Array.toList themeOptions))
-        |> Tabs.toHtml
-            [ attribute "role" "group"
-            , attribute "aria-label" "Theme"
-            , preventDefaultOn "keydown" (themeTabKeys current)
-            ]
+        |> Tabs.tabs (List.map option themes)
+        |> Tabs.toHtml [ attribute "role" "group", attribute "aria-label" "Theme", preventDefaultOn "keydown" keys ]
+
+
+
+-- VIEW
 
 
 view : Model -> Html Msg
 view m =
     let
-        solved = complete m
-        locked = m.paused || solved || m.pending /= Nothing
+        isLocked =
+            locked m
+
+        solved =
+            Sudoku.isSolved m.puzzle
+
+        erasable =
+            case Sudoku.square m.selected m.puzzle of
+                Inked _ -> True
+                Pencilled notes -> not (List.isEmpty notes)
+                Clue _ -> False
     in
     main_ [ class "app" ]
         [ div [ class "game" ]
-            [ header []
+            [ header [ class "shrink-0" ]
                 [ div [ class "flex items-center justify-between gap-3" ]
                     [ h1 [ class "text-lg font-semibold tracking-tight" ] [ text "Sudoku" ]
                     , themeSelector m.theme
@@ -451,156 +422,202 @@ view m =
             , div [ class "board-space", preventDefaultOn "keydown" keyDecoder ]
                 [ div [ class "board-stage" ]
                     [ div [ class "sudoku-board", attribute "role" "group", attribute "aria-label" "Sudoku board" ]
-                        (List.range 0 8 |> List.map (\row -> div [ class "board-row" ] (List.range 0 8 |> List.map (\col -> cellView m (row * 9 + col)))))
-                    , if m.pending /= Nothing then
-                        div [ class "board-overlay", attribute "role" "group", attribute "aria-label" "New game" ]
-                            [ h2 [ class "text-lg font-semibold" ] [ text "New game?" ]
-                            , p [ class "text-sm text-muted-foreground" ] [ text "This replaces your current puzzle." ]
-                            , div [ class "flex flex-wrap justify-center gap-1" ]
-                                (List.map
-                                    (\level ->
-                                        Button.new
-                                            |> Button.text level
-                                            |> (if m.pending == Just level then Button.secondary else Button.outline)
-                                            |> Button.toHtml
-                                                [ onClick (RequestNew level)
-                                                , attribute "aria-pressed" (if m.pending == Just level then "true" else "false")
-                                                ]
-                                    )
-                                    [ "Easy", "Medium", "Hard" ]
-                                )
-                            , div [ class "flex flex-wrap justify-center gap-2" ]
-                                [ Button.new
-                                    |> Button.text "Start game"
-                                    |> Button.toHtml [ onClick ConfirmNew ]
-                                , Button.new
-                                    |> Button.text "Cancel"
-                                    |> Button.outline
-                                    |> Button.toHtml [ onClick CancelNew ]
-                                ]
-                            ]
-                      else if m.paused then
-                        div [ class "board-overlay" ]
-                            [ Button.new
-                                |> Button.text "Resume"
-                                |> Button.toHtml [ onClick Pause ]
-                            ]
-                      else if solved then
-                        div [ class "board-overlay", attribute "role" "status" ]
-                            [ h2 [ class "text-lg font-semibold" ] [ text "Puzzle complete" ]
-                            , Button.new
-                                |> Button.text "New game"
-                                |> Button.toHtml [ onClick (RequestNew m.difficulty) ]
-                            ]
-                      else text ""
+                        (List.map (\row -> div [ class "board-row" ] (List.map (cellView m isLocked) row)) Sudoku.rows)
+                    , case m.prompt of
+                        Just level ->
+                            promptView level
+
+                        Nothing ->
+                            if solved then
+                                div [ class "board-overlay", attribute "role" "status" ]
+                                    [ h2 [ class "text-lg font-semibold" ] [ text "Puzzle complete" ]
+                                    , Button.new
+                                        |> Button.text "New game"
+                                        |> Button.toHtml [ onClick (RequestNew (Sudoku.difficulty m.puzzle)) ]
+                                    ]
+
+                            else
+                                text ""
                     ]
                 ]
-            , footer [ class "grid gap-1.5", preventDefaultOn "keydown" keyDecoder ]
-                [ keypad locked m
+            -- The controls sit in a frame that turns dashed while the pencil is on.
+            -- Both borders are 2px so switching modes doesn't shift the buttons.
+            , footer
+                [ class "flex shrink-0 grow flex-col gap-1.5 rounded-xl border-2 p-1.5"
+                , classList [ ( "border-dashed border-muted-foreground", m.mode == Pencil ) ]
+                , preventDefaultOn "keydown" keyDecoder
+                ]
+                [ keypad isLocked m
                 , div [ class "grid grid-cols-3 gap-1.5", attribute "role" "group", attribute "aria-label" "Game controls" ]
-                    [ actionButton "undo" "Undo" Undo (locked || List.isEmpty m.history)
-                    , actionButton "erase" "Erase" (Enter 0) locked
-                    , actionButton "new-game" "New game" (RequestNew m.difficulty) False
+                    [ actionButton "undo" "Undo" Undo (isLocked || not (Sudoku.canUndo m.puzzle))
+                    , actionButton "erase" "Erase" Erase (isLocked || not erasable)
+                    , actionButton "new-game" "New game" (RequestNew (Sudoku.difficulty m.puzzle)) (m.prompt /= Nothing)
                     ]
                 ]
             ]
-        , if m.celebrating then winConfetti else text ""
+
+        -- The pieces fall once and stay below the screen.
+        , if solved then confetti else text ""
         ]
 
 
-winConfetti : Html Msg
-winConfetti =
+promptView : Difficulty -> Html Msg
+promptView chosen =
+    div [ class "board-overlay", attribute "role" "group", attribute "aria-label" "New game" ]
+        [ h2 [ class "text-lg font-semibold" ] [ text "New game?" ]
+        , p [ class "text-sm text-muted-foreground" ] [ text "This replaces your current puzzle." ]
+        , div [ class "flex flex-wrap justify-center gap-1" ]
+            (List.map
+                (\( level, label ) ->
+                    Button.new
+                        |> Button.text label
+                        |> (if level == chosen then Button.secondary else Button.outline)
+                        |> Button.toHtml [ onClick (RequestNew level), attribute "aria-pressed" (if level == chosen then "true" else "false") ]
+                )
+                [ ( Easy, "Easy" ), ( Medium, "Medium" ), ( Hard, "Hard" ) ]
+            )
+        , div [ class "flex flex-wrap justify-center gap-2" ]
+            [ Button.new
+                |> Button.text "Start game"
+                |> Button.toHtml [ onClick (StartNew chosen) ]
+            , Button.new
+                |> Button.text "Cancel"
+                |> Button.outline
+                |> Button.toHtml [ onClick CancelNew ]
+            ]
+        ]
+
+
+actionButton : String -> String -> Msg -> Bool -> Html Msg
+actionButton icon label msg isDisabled =
+    Button.new
+        |> Button.text label
+        |> Button.startIcon (Html.img [ src ("icons/" ++ icon ++ ".svg"), alt "", class "size-4 shrink-0 brightness-0 dark:invert" ] [])
+        |> Button.outline
+        |> Button.small
+        |> Button.toHtml [ class "action-key min-h-11", onClick msg, disabled isDisabled ]
+
+
+keypad : Bool -> Model -> Html Msg
+keypad isLocked m =
+    let
+        allowed =
+            Sudoku.allowed m.selected m.puzzle
+
+        pencil =
+            m.mode == Pencil
+    in
+    div [ class "flex grow flex-col", attribute "role" "group", attribute "aria-label" "Numeric keypad" ]
+        [ span [ class "sr-only", attribute "role" "status" ] [ text (if pencil then "Notes on" else "Number mode") ]
+        , div [ class "grid grow auto-rows-fr grid-cols-3 gap-1.5" ]
+            (Sudoku.digits
+                |> List.map
+                    (\digit ->
+                        let
+                            usable =
+                                not isLocked && List.member digit allowed
+                        in
+                        Button.new
+                            |> Button.text (Sudoku.digitToString digit)
+                            |> (if usable then identity else Button.secondary)
+                            |> Button.large
+                            |> Button.toHtml (class "number-key" :: disabled (not usable) :: keyEvents digit)
+                    )
+            )
+        ]
+
+
+cellView : Model -> Bool -> Position -> Html Msg
+cellView m isLocked position =
+    let
+        content =
+            Sudoku.square position m.puzzle
+
+        ( digit, given ) =
+            case content of
+                Clue d -> ( Just d, True )
+                Inked d -> ( Just d, False )
+                Pencilled _ -> ( Nothing, False )
+
+        selectedDigit =
+            case Sudoku.square m.selected m.puzzle of
+                Clue d -> Just d
+                Inked d -> Just d
+                Pencilled _ -> Nothing
+
+        conflict =
+            Sudoku.conflicts position m.puzzle
+
+        description =
+            case content of
+                Clue d -> Sudoku.digitToString d ++ ", clue"
+                Inked d -> Sudoku.digitToString d
+                Pencilled [] -> "empty"
+                Pencilled notes -> "notes " ++ String.join ", " (List.map Sudoku.digitToString notes)
+
+        label =
+            "Row " ++ String.fromInt (Sudoku.row position + 1) ++ ", column " ++ String.fromInt (Sudoku.column position + 1)
+                ++ ": " ++ description
+                ++ (if conflict then ", conflict" else "")
+    in
+    div
+        [ classList
+            [ ( "cell", True )
+            , ( "given", given )
+            , ( "selected", position == m.selected )
+            , ( "peer", Sudoku.isPeer position m.selected )
+            , ( "matching", digit /= Nothing && digit == selectedDigit )
+            , ( "conflict", conflict )
+            , ( "box-right", List.member (Sudoku.column position) [ 2, 5 ] )
+            , ( "box-bottom", List.member (Sudoku.row position) [ 2, 5 ] )
+            ]
+        ]
+        [ Input.view
+            [ id (cellId position)
+            , type_ "text"
+            , attribute "inputmode" "none"
+            , attribute "autocomplete" "off"
+            , attribute "spellcheck" "false"
+            , onFocus (Select position)
+            , onClick (Select position)
+
+            -- The input is focused, and so selected, before anything can be typed into it.
+            , on "input" (targetValue |> D.andThen (\raw -> succeedWith (if raw == "0" then Just ToggleMode else Maybe.map Enter (digitFromString raw))))
+            , preventDefaultOn "beforeinput"
+                (D.field "inputType" D.string |> D.andThen (\kind -> succeedWith (if String.startsWith "delete" kind then Just ( Erase, True ) else Nothing)))
+            , tabindex (if position == m.selected then 0 else -1)
+            , readonly given
+            , disabled isLocked
+            , attribute "aria-label" label
+            , attribute "aria-invalid" (if conflict then "true" else "false")
+            ]
+        , case content of
+            Pencilled notes ->
+                div [ class "pencil-grid", attribute "aria-hidden" "true" ]
+                    (List.map (\d -> span [] [ text (if List.member d notes then Sudoku.digitToString d else "") ]) Sudoku.digits)
+
+            _ ->
+                span [ class "cell-value", attribute "aria-hidden" "true" ] [ text (Maybe.map Sudoku.digitToString digit |> Maybe.withDefault "") ]
+        ]
+
+
+confetti : Html Msg
+confetti =
     div [ class "win-confetti", attribute "aria-hidden" "true" ]
         (List.range 0 63
             |> List.map
                 (\i ->
-                    let
-                        start = 2 + modBy 96 (i * 37)
-                        drift = modBy 97 (i * 41) - 48
-                        delay = modBy 900 (i * 53)
-                        duration = 2500 + modBy 700 (i * 137)
-                        hue = modBy 360 (i * 137)
-                    in
                     span
                         [ attribute "style"
                             (String.join "; "
-                                [ "left: " ++ String.fromInt start ++ "%"
-                                , "--drift: " ++ String.fromInt drift ++ "px"
-                                , "--delay: " ++ String.fromInt delay ++ "ms"
-                                , "--duration: " ++ String.fromInt duration ++ "ms"
-                                , "background-color: hsl(" ++ String.fromInt hue ++ " 85% 54%)"
+                                [ "left: " ++ String.fromInt (2 + modBy 96 (i * 37)) ++ "%"
+                                , "--drift: " ++ String.fromInt (modBy 97 (i * 41) - 48) ++ "px"
+                                , "--delay: " ++ String.fromInt (modBy 900 (i * 53)) ++ "ms"
+                                , "--duration: " ++ String.fromInt (2500 + modBy 700 (i * 137)) ++ "ms"
+                                , "background-color: hsl(" ++ String.fromInt (modBy 360 (i * 137)) ++ " 85% 54%)"
                                 ]
                             )
                         ]
                         []
                 )
         )
-
-
-keypad : Bool -> Model -> Html Msg
-keypad locked m =
-    let
-        candidates = Sudoku.candidates m.puzzle.givens m.selected
-        cellLocked = locked || at m.selected m.puzzle.givens /= 0
-    in
-    div [ class "grid gap-1.5", attribute "role" "group", attribute "aria-label" "Numeric keypad" ]
-        [ span [ class "sr-only", attribute "role" "status" ] [ text (if m.pencil then "Notes on" else "Number mode") ]
-        , p [ class "text-xs text-muted-foreground" ] [ text "Hold a number to toggle notes" ]
-        , div [ class "grid grid-cols-3 gap-1.5" ]
-            (List.range 1 9
-                |> List.map
-                    (\n ->
-                        Button.new
-                            |> Button.text (String.fromInt n)
-                            |> (if m.pencil then identity else Button.outline)
-                            |> Button.large
-                            |> Button.toHtml
-                                [ classList
-                                    [ ( "number-key", True )
-                                    , ( "dark:border-ring dark:bg-background dark:text-foreground dark:hover:bg-muted", m.pencil )
-                                    ]
-                                , disabled (cellLocked || not (List.member n candidates))
-                                , on "click" (D.field "detail" D.int |> D.map (\detail -> ClickNumber n (detail > 0)))
-                                , on "pointerdown" (pressStartDecoder n)
-                                , on "pointermove" pressMoveDecoder
-                                , on "pointerup" (D.map (\pointerId -> FinishKeyPress pointerId Released) pointerIdDecoder)
-                                , on "pointerleave" (D.map (\pointerId -> FinishKeyPress pointerId Consumed) pointerIdDecoder)
-                                , on "pointercancel" (D.map (\pointerId -> FinishKeyPress pointerId Consumed) pointerIdDecoder)
-                                , preventDefaultOn "contextmenu" (D.succeed ( NoOp, True ))
-                                ]
-                    )
-            )
-        ]
-
-
-cellView : Model -> Int -> Html Msg
-cellView m index =
-    let
-        n = at index m.board
-        given = at index m.puzzle.givens /= 0
-        selectedValue = at m.selected m.board
-        notes = Array.get index m.notes |> Maybe.withDefault Set.empty
-        conflict = Sudoku.conflicts m.board index
-        label = "Row " ++ String.fromInt (index // 9 + 1) ++ ", column " ++ String.fromInt (modBy 9 index + 1) ++ ": "
-            ++ (if n == 0 then if Set.isEmpty notes then "empty" else "notes " ++ String.join ", " (List.map String.fromInt (Set.toList notes)) else String.fromInt n)
-            ++ (if given then ", clue" else "") ++ (if conflict then ", conflict" else "")
-    in
-    div
-        [ classList [ ( "cell", True ), ( "given", given ), ( "selected", index == m.selected )
-            , ( "peer", Sudoku.peers index m.selected ), ( "matching", n /= 0 && n == selectedValue ), ( "conflict", conflict )
-            , ( "box-right", List.member (modBy 9 index) [ 2, 5 ] ), ( "box-bottom", List.member (index // 9) [ 2, 5 ] ) ]
-        ]
-        [ Input.view
-            [ id ("cell-" ++ String.fromInt index), type_ "text"
-            , attribute "inputmode" "none", attribute "autocomplete" "off", attribute "spellcheck" "false"
-            , onFocus (Select index), onClick (Select index), on "input" (D.map (CellInput index) targetValue)
-            , preventDefaultOn "beforeinput"
-                (D.field "inputType" D.string |> D.andThen (\kind ->
-                    if String.startsWith "delete" kind then D.succeed ( Enter 0, True ) else D.fail "Number input"))
-            , tabindex (if index == m.selected then 0 else -1)
-            , readonly given, disabled (m.paused || complete m || m.pending /= Nothing)
-            , attribute "aria-label" label, attribute "aria-invalid" (if conflict then "true" else "false")
-            ]
-        , if n /= 0 then span [ class "cell-value", attribute "aria-hidden" "true" ] [ text (String.fromInt n) ]
-          else div [ class "pencil-grid", attribute "aria-hidden" "true" ] (List.range 1 9 |> List.map (\v -> span [] [ text (if Set.member v notes then String.fromInt v else "") ]))
-        ]
