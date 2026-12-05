@@ -8,18 +8,24 @@
     "preview": "vite preview",
     "types": "elm-ts-interop --output src/Main.elm.d.ts",
     "check": "npm run types && tsc --noEmit",
-    "test": "elm make src/Checks.elm --output=.checks.js && node scripts/check.cjs"
+    "test": "elm make src/Checks.elm --output=.checks.js && node scripts/check.cjs",
+    "icons": "pwa-assets-generator"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.3",
+    "@vite-pwa/assets-generator": "^2.0.0",
     "elm": "^0.19.3-0",
     "elm-ts-interop": "^0.0.8",
     "tailwindcss": "4.3.3",
     "typescript": "^7.0.2",
     "vite": "^8.3.4",
-    "vite-plugin-elm": "^3.0.1"
+    "vite-plugin-elm": "^3.0.1",
+    "vite-plugin-pwa": "^2.0.0"
   },
   "overrides": {
     "cross-spawn": "^7.0.6"
+  },
+  "allowScripts": {
+    "elm@0.19.3-0": true
   }
 }
