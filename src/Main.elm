@@ -4,7 +4,7 @@ import Browser
 import Browser.Dom
 import Html exposing (Html, div, footer, h1, h2, header, main_, p, span, text)
 import Html.Attributes exposing (alt, attribute, class, classList, disabled, id, readonly, src, tabindex, type_)
-import Html.Events exposing (on, onClick, onFocus, preventDefaultOn, targetValue)
+import Html.Events exposing (custom, on, onClick, onFocus, preventDefaultOn, targetValue)
 import InteropDefinitions as Interop
 import InteropPorts
 import Json.Decode as D
@@ -132,15 +132,24 @@ update msg model =
         effect =
             case ( msg, next.press ) of
                 ( Move _, _ ) ->
-                    -- Reporting back with Select, rather than NoOp, keeps the selection on
-                    -- the focused square even when several moves land in one frame.
-                    Task.attempt (\_ -> Select next.selected) (Browser.Dom.focus (cellId next.selected))
+                    if next.selected /= model.selected then focusSelected next else Cmd.none
 
                 ( PressKey _ _ since, Holding _ ) ->
                     Process.sleep 500 |> Task.perform (\_ -> KeyHeld since)
 
                 ( ChangeTheme theme, _ ) ->
-                    Cmd.batch [ InteropPorts.fromElm (Interop.SetTheme theme), focus (Tabs.tabId themeTabsId (themeIndex theme)) ]
+                    Cmd.batch [ InteropPorts.fromElm (Interop.SetTheme theme), focus (Tabs.tabId themeTabsId (indexOf theme themes)) ]
+
+                -- Opening the prompt or picking a difficulty focuses the chosen tab.
+                ( RequestNew level, _ ) ->
+                    focus (Tabs.tabId difficultyTabsId (indexOf level difficulties))
+
+                -- Closing the prompt hands focus back to the board.
+                ( StartNew _, _ ) ->
+                    focusSelected next
+
+                ( CancelNew, _ ) ->
+                    if model.prompt /= Nothing then focusSelected next else Cmd.none
 
                 _ ->
                     Cmd.none
@@ -250,6 +259,14 @@ save puzzle =
     InteropPorts.fromElm (Interop.SaveGame (Sudoku.encode puzzle))
 
 
+{-| Focuses the selected square. Reporting back with Select, rather than NoOp, keeps the
+selection on the focused square even when several moves land in one frame.
+-}
+focusSelected : Model -> Cmd Msg
+focusSelected m =
+    Task.attempt (\_ -> Select m.selected) (Browser.Dom.focus (cellId m.selected))
+
+
 focus : String -> Cmd Msg
 focus domId =
     Task.attempt (\_ -> NoOp) (Browser.Dom.focus domId)
@@ -335,7 +352,7 @@ keyEvents digit =
 
 
 
--- THEME
+-- SELECTORS
 
 
 themeTabsId : String
@@ -348,53 +365,112 @@ themes =
     [ Interop.Light, Interop.Dark, Interop.System ]
 
 
-themeIndex : Interop.Theme -> Int
-themeIndex theme =
-    case theme of
-        Interop.Light -> 0
-        Interop.Dark -> 1
-        Interop.System -> 2
+difficultyTabsId : String
+difficultyTabsId =
+    "difficulty-tabs"
+
+
+difficulties : List Difficulty
+difficulties =
+    [ Easy, Medium, Hard ]
 
 
 themeSelector : Interop.Theme -> Html Msg
 themeSelector current =
-    let
-        option theme =
-            let
-                ( icon, label ) =
-                    case theme of
-                        Interop.Light -> ( "sun", "Light" )
-                        Interop.Dark -> ( "moon", "Dark" )
-                        Interop.System -> ( "monitor", "System" )
-            in
-            Tabs.tab theme
+    choiceTabs
+        { id = themeTabsId
+        , label = "Theme"
+        , options = themes
+        , current = current
+        , onSelect = ChangeTheme
+        , size = identity
+        , content =
+            \theme ->
+                let
+                    ( icon, label ) =
+                        case theme of
+                            Interop.Light -> ( "sun", "Light" )
+                            Interop.Dark -> ( "moon", "Dark" )
+                            Interop.System -> ( "monitor", "System" )
+                in
                 [ Html.img [ src ("icons/" ++ icon ++ ".svg"), alt label, class "size-4 dark:invert", attribute "title" label ] [] ]
-                []
+        }
 
-        shift offset =
-            List.drop (modBy 3 (themeIndex current + offset)) themes |> List.head
+
+difficultySelector : Difficulty -> Html Msg
+difficultySelector current =
+    choiceTabs
+        { id = difficultyTabsId
+        , label = "Difficulty"
+        , options = difficulties
+        , current = current
+        , onSelect = RequestNew
+        , size = Tabs.large
+        , content =
+            \level ->
+                case level of
+                    Easy -> [ text "Easy" ]
+                    Medium -> [ text "Medium" ]
+                    Hard -> [ text "Hard" ]
+        }
+
+
+{-| Tabs that pick one of `options`. The arrow keys, Home, and End move the choice too,
+and stop there, so they never reach the board's arrow-key navigation.
+-}
+choiceTabs :
+    { id : String
+    , label : String
+    , options : List a
+    , current : a
+    , onSelect : a -> Msg
+    , size : Tabs.Tabs a Tabs.Ready Tabs.Ready Msg -> Tabs.Tabs a Tabs.Ready Tabs.Ready Msg
+    , content : a -> List (Html Msg)
+    }
+    -> Html Msg
+choiceTabs config =
+    let
+        count =
+            List.length config.options
+
+        at i =
+            List.head (List.drop (modBy count i) config.options)
+
+        index =
+            indexOf config.current config.options
 
         keys =
             D.field "key" D.string
                 |> D.andThen
                     (\key ->
                         (case key of
-                            "ArrowLeft" -> shift -1
-                            "ArrowRight" -> shift 1
-                            "Home" -> Just Interop.Light
-                            "End" -> Just Interop.System
+                            "ArrowLeft" -> at (index - 1)
+                            "ArrowRight" -> at (index + 1)
+                            "Home" -> at 0
+                            "End" -> at (count - 1)
                             _ -> Nothing
                         )
-                            |> Maybe.map (\theme -> ( ChangeTheme theme, True ))
+                            |> Maybe.map (\option -> { message = config.onSelect option, stopPropagation = True, preventDefault = True })
                             |> succeedWith
                     )
     in
     Tabs.new
-        |> Tabs.id themeTabsId
-        |> Tabs.onSelect ChangeTheme
-        |> Tabs.value current
-        |> Tabs.tabs (List.map option themes)
-        |> Tabs.toHtml [ attribute "role" "group", attribute "aria-label" "Theme", preventDefaultOn "keydown" keys ]
+        |> Tabs.id config.id
+        |> Tabs.onSelect config.onSelect
+        |> Tabs.value config.current
+        |> Tabs.tabs (List.map (\option -> Tabs.tab option (config.content option) []) config.options)
+        |> config.size
+        |> Tabs.toHtml [ attribute "role" "group", attribute "aria-label" config.label, custom "keydown" keys ]
+
+
+indexOf : a -> List a -> Int
+indexOf x list =
+    case list of
+        y :: rest ->
+            if x == y then 0 else 1 + indexOf x rest
+
+        [] ->
+            0
 
 
 
@@ -484,16 +560,7 @@ promptView chosen =
     div [ class "board-overlay", attribute "role" "group", attribute "aria-label" "New game" ]
         [ h2 [ class "text-lg font-semibold" ] [ text "New game?" ]
         , p [ class "text-sm text-muted-foreground" ] [ text "This replaces your current puzzle." ]
-        , div [ class "flex flex-wrap justify-center gap-1" ]
-            (List.map
-                (\( level, label ) ->
-                    Button.new
-                        |> Button.text label
-                        |> (if level == chosen then Button.secondary else Button.outline)
-                        |> Button.toHtml [ onClick (RequestNew level), attribute "aria-pressed" (if level == chosen then "true" else "false") ]
-                )
-                [ ( Easy, "Easy" ), ( Medium, "Medium" ), ( Hard, "Hard" ) ]
-            )
+        , difficultySelector chosen
         , div [ class "flex flex-wrap justify-center gap-2" ]
             [ Button.new
                 |> Button.text "Start game"
