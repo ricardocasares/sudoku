@@ -20,16 +20,13 @@ jobs:
       pages: read
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-          cache: npm
+      - uses: oven-sh/setup-bun@v2
       - uses: actions/configure-pages@v5
         id: pages
-      - run: npm ci
-      - run: npm test
+      - run: bun install --frozen-lockfile
+      - run: bun run test
       - name: Build site
-        run: npm run build -- --base="$BASE_PATH/"
+        run: bun run build --base="$BASE_PATH/"
         env:
           BASE_PATH: ${{ steps.pages.outputs.base_path }}
       - uses: actions/upload-pages-artifact@v3

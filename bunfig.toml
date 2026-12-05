@@ -1,0 +1,3 @@
+# Run package scripts and their tools on bun, not Node.
+[run]
+bun = true

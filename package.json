@@ -3,11 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "npm run types && vite",
-    "build": "npm run types && vite build",
+    "dev": "bun run types && vite",
+    "build": "bun run types && vite build",
     "preview": "vite preview",
     "types": "elm-ts-interop --output src/Main.elm.d.ts",
-    "check": "npm run types && tsc --noEmit",
+    "check": "bun run types && tsc --noEmit",
     "test": "elm-test",
     "icons": "pwa-assets-generator"
   },
@@ -26,7 +26,7 @@
   "overrides": {
     "cross-spawn": "^7.0.6"
   },
-  "allowScripts": {
-    "elm@0.19.3-0": true
-  }
+  "trustedDependencies": [
+    "elm"
+  ]
 }

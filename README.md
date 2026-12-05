@@ -3,11 +3,11 @@
 A quiet, responsive Sudoku game built in Elm with [elmcn](https://github.com/ricardocasares/elmcn), Vite, and Tailwind CSS v4. The official elmcn starter and its Button, Badge, and Progress components are included as editable source.
 
 ```sh
-npm install
-npm run dev
+bun install
+bun run dev
 ```
 
-Open the local URL printed by Vite. `npm run build` creates the static production app in `dist/`. `npm run preview` serves that build.
+Open the local URL printed by Vite. `bun run build` creates the static production app in `dist/`. `bun run preview` serves that build.
 
 ## Play
 
@@ -17,13 +17,13 @@ Progress is saved locally in this browser, with no account or server. Ninefold i
 
 ## Icons
 
-App icons in `public/` are generated from `public/favicon.svg` with `npm run icons` (see `pwa-assets.config.ts`).
+App icons in `public/` are generated from `public/favicon.svg` with `bun run icons` (see `pwa-assets.config.ts`).
 
 ## Checks
 
-- `npm test`: [elm-test](https://github.com/elm-explorations/test) suites in `tests/`. `SudokuTest` checks generated puzzles against an independent solver and covers the rules, undo, and saves; `MainTest` covers keypad gestures, the new-game prompt, and winning.
-- `npm run check`: generated interop types and TypeScript validation.
-- `npm run build`: optimized Elm and production assets.
+- `bun run test`: [elm-test](https://github.com/elm-explorations/test) suites in `tests/`. `SudokuTest` checks generated puzzles against an independent solver and covers the rules, undo, and saves; `MainTest` covers keypad gestures, the new-game prompt, and winning.
+- `bun run check`: generated interop types and TypeScript validation.
+- `bun run build`: optimized Elm and production assets.
 
 ## Code
 
