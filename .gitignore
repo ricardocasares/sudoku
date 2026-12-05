@@ -1,0 +1,8 @@
+node_modules/
+elm-stuff/
+dist/
+
+.checks.js
+.qa/
+.DS_Store
+.openai/
